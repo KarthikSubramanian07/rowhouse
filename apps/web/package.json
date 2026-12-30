@@ -23,7 +23,7 @@
     "@tailwindcss/vite": "^4.3.0",
     "astro": "^7.4.13",
     "node-html-markdown": "^2.0.0",
-    "node-html-parser": "^9.0.4",
+    "node-html-parser": "^9.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tailwindcss": "^4.3.0"

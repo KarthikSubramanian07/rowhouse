@@ -36,13 +36,17 @@
   "pnpm": {
     "overrides": {
       "undici": ">=7.29.0",
-      "ws": ">=8.21.2",
+      "ws": ">=8.23.0",
       "esbuild": ">=0.28.1",
       "brace-expansion": ">=2.1.4",
       "fast-uri": ">=3.1.5",
       "postcss": ">=8.5.25",
       "sharp": ">=0.35.3",
-      "fflate": "^0.7.5"
+      "fflate": "^0.7.5",
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0",
+      "domutils": "^4.1.0",
+      "node-html-markdown>node-html-parser": "^9.1.0"
     }
   }
 }
