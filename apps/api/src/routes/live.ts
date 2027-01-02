@@ -1,9 +1,9 @@
 import { liveSessions, users } from '@rowhouse/db';
 import { scheduleSessionSchema } from '@rowhouse/types';
-import { asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, gte, or } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { mintChatToken, verifyChatToken } from '../auth/chatToken.js';
-import { requireCreator } from '../auth/middleware.js';
+import { canProveIdentity, guestName, mintChatToken, verifyChatToken } from '../auth/chatToken.js';
+import { requireAuth, requireCreator } from '../auth/middleware.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http.js';
 import { newId } from '../lib/ids.js';
 import { getFilmBySlug } from '../services/films.js';
@@ -47,8 +47,13 @@ liveRoutes.get('/now', async (c) => {
     })
     .from(liveSessions)
     .innerJoin(users, eq(users.id, liveSessions.creatorId))
-    .where(inArray(liveSessions.status, ['live', 'scheduled']))
-    .orderBy(desc(liveSessions.status), asc(liveSessions.scheduledFor))
+    .where(
+      or(
+        eq(liveSessions.status, 'live'),
+        and(eq(liveSessions.status, 'scheduled'), gte(liveSessions.scheduledFor, now - 3600)),
+      ),
+    )
+    .orderBy(asc(liveSessions.status), asc(liveSessions.scheduledFor))
     .limit(40)
     .all();
   const live = [];
@@ -66,9 +71,36 @@ liveRoutes.get('/now', async (c) => {
       startedAt: r.session.startedAt,
     };
     if (r.session.status === 'live') live.push(item);
-    else if ((r.session.scheduledFor ?? 0) >= now - 3600) upcoming.push(item);
+    else upcoming.push(item);
   }
   return c.json({ live, upcoming });
+});
+
+/** The signed-in creator's sessions that can still be started or ended. */
+liveRoutes.get('/mine', requireAuth, async (c) => {
+  const dayAgo = Math.floor(Date.now() / 1000) - 86_400;
+  const sessions = await c
+    .get('db')
+    .select({
+      id: liveSessions.id,
+      title: liveSessions.title,
+      status: liveSessions.status,
+      scheduledFor: liveSessions.scheduledFor,
+    })
+    .from(liveSessions)
+    .where(
+      and(
+        eq(liveSessions.creatorId, c.get('user')!.id),
+        or(
+          eq(liveSessions.status, 'live'),
+          and(eq(liveSessions.status, 'scheduled'), gte(liveSessions.scheduledFor, dayAgo)),
+        ),
+      ),
+    )
+    .orderBy(asc(liveSessions.status), asc(liveSessions.scheduledFor))
+    .limit(20)
+    .all();
+  return c.json({ sessions });
 });
 
 liveRoutes.get('/:id', async (c) => {
@@ -115,14 +147,15 @@ liveRoutes.post('/:id/ws-token', async (c) => {
   const row = await c.get('db').select().from(liveSessions).where(eq(liveSessions.id, id)).get();
   if (!row) throw notFound('session_not_found');
   const user = c.get('user');
+  const chat = Boolean(user) && canProveIdentity(c.env);
   const token = await mintChatToken(c.env, {
     sid: id,
     uid: user?.id ?? null,
-    name: user?.displayName?.trim() || `guest-${crypto.randomUUID().slice(0, 8)}`,
+    name: user?.displayName?.trim() || guestName(),
     // Guests may react/watch; only signed-in users may send chat text.
-    chat: Boolean(user),
+    chat,
   });
-  return c.json({ token, chat: Boolean(user) });
+  return c.json({ token, chat, signedIn: Boolean(user) });
 });
 
 async function ownSession(c: import('hono').Context<AppEnv>, id: string) {
@@ -159,13 +192,7 @@ liveRoutes.post('/:id/end', requireCreator, async (c) => {
   }
   if (s.status !== 'live')
     throw conflict('invalid_transition', `Cannot end a session in status "${s.status}".`);
-  await c
-    .get('db')
-    .update(liveSessions)
-    .set({ endedAt: Math.floor(Date.now() / 1000) })
-    .where(eq(liveSessions.id, s.id));
   const result = await assembleLiveSession(c.get('db'), c.get('providers'), c.env, s.id);
-  await c.env.JOBS.send({ type: 'detect_clips', trackId: result.trackId });
   return c.json(result);
 });
 

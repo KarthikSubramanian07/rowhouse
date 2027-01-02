@@ -13,7 +13,7 @@
     "dev:api": "pnpm --filter @rowhouse/api dev",
     "dev:web": "pnpm --filter @rowhouse/web dev",
     "build": "pnpm -r --filter=./packages/* build && pnpm --filter @rowhouse/web build",
-    "deploy": "pnpm --filter @rowhouse/web run deploy && pnpm --filter @rowhouse/api run deploy",
+    "deploy": "pnpm --filter @rowhouse/api run deploy && pnpm --filter @rowhouse/web run deploy",
     "deploy:api": "pnpm --filter @rowhouse/api run deploy",
     "deploy:web": "pnpm --filter @rowhouse/web run deploy",
     "typecheck": "pnpm -r typecheck",

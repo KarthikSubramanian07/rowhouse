@@ -12,6 +12,9 @@ import { negotiateResponse } from './lib/agent/respond';
  * Pages are also content-negotiated here: `Accept: text/markdown` gets the same
  * URL as Markdown (see lib/agent/respond.ts).
  */
+// `pnpm dev` serves the API over plain http and ws on another port.
+const DEV_API = import.meta.env.DEV ? ' http://localhost:8787 ws://localhost:8787' : '';
+
 const CSP = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -19,11 +22,11 @@ const CSP = [
   "frame-ancestors 'none'",
   "form-action 'self'",
   "img-src 'self' https: data:",
-  "media-src 'self' https: blob:",
+  `media-src 'self' https: blob:${DEV_API}`,
   "font-src 'self' https: data:",
   "style-src 'self' 'unsafe-inline'",
   "script-src 'self' 'unsafe-inline'",
-  "connect-src 'self' https: wss:",
+  `connect-src 'self' https: wss:${DEV_API}`,
 ].join('; ');
 
 export const onRequest = defineMiddleware(async (context, next) => {

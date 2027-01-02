@@ -11,11 +11,14 @@ import {
   type ReactionEvent,
   type ReactionType,
 } from '@rowhouse/sync-engine';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Providers } from '../adapters/index.js';
 import { internalAuthHeaders } from '../auth/chatToken.js';
 import type { Env } from '../env.js';
 import { newId } from '../lib/ids.js';
+
+/** Rows per marker insert: one JSON parameter stays well under D1's 2 MB value limit. */
+const MARKERS_PER_INSERT = 5_000;
 
 const REACTION_SET = new Set<ReactionType>(['fire', 'laugh', 'cry', 'shock']);
 
@@ -82,71 +85,74 @@ export async function assembleLiveSession(
   });
 
   const trackId = newId('trk');
-  await db.insert(tracks).values({
-    id: trackId,
-    kind: 'commentary',
-    filmSlug: session.filmSlug,
-    creatorId: session.creatorId,
-    title: session.title,
-    audioKey: `audio/${trackId}.bin`,
-    fingerprintKey: null,
-    durationSeconds,
-    platform: session.platform,
-    tone: null,
-    spoilerSafe: false,
-    liveSessionId: session.id,
-  });
-
-  // Bake in reaction markers (colored dot clusters) from the live session.
-  let markerCount = 0;
-  const markerValues = assembled.reactionBins.flatMap((bin) =>
+  const markers = assembled.reactionBins.flatMap((bin) =>
     (Object.entries(bin.counts) as [ReactionType, number][])
       .filter(([, count]) => count > 0)
-      .map(([type, count]) => ({ id: newId('mrk'), trackId, t: bin.t, type, count })),
+      .map(([type, count]) => ({ id: newId('mrk'), t: bin.t, type, count })),
   );
-  if (markerValues.length > 0) {
-    await db.insert(reactionMarkers).values(markerValues);
-    markerCount = markerValues.length;
+
+  // D1 allows 100 bound parameters per statement and a busy room has thousands
+  // of markers, so the rows travel as JSON instead of one parameter per column.
+  const markerInserts = [];
+  for (let i = 0; i < markers.length; i += MARKERS_PER_INSERT) {
+    const rows = JSON.stringify(markers.slice(i, i + MARKERS_PER_INSERT));
+    markerInserts.push(
+      db
+        .insert(reactionMarkers)
+        .select(
+          sql`SELECT value->>'id', ${trackId}, value->>'t', value->>'type', value->>'count' FROM json_each(${rows})`,
+        ),
+    );
   }
 
-  if (assembled.chapters.length > 0) {
-    await db
-      .insert(chaptersTable)
-      .values(
-        assembled.chapters.map((ch) => ({ id: newId('chp'), trackId, t: ch.t, title: ch.title })),
-      );
-  }
-
-  // Suggested clips (creator approves before publishing).
-  if (assembled.clipCandidates.length > 0) {
-    await db.insert(clips).values(
-      assembled.clipCandidates.map((clip) => ({
+  // One transaction: a failed save must not leave a stray track for the next try.
+  await db.batch([
+    db.insert(tracks).values({
+      id: trackId,
+      kind: 'commentary',
+      filmSlug: session.filmSlug,
+      creatorId: session.creatorId,
+      title: session.title,
+      audioKey: `audio/${trackId}.bin`,
+      fingerprintKey: null,
+      durationSeconds,
+      platform: session.platform,
+      tone: null,
+      spoilerSafe: false,
+      liveSessionId: session.id,
+    }),
+    ...markerInserts,
+    ...assembled.chapters.map((ch) =>
+      db.insert(chaptersTable).values({ id: newId('chp'), trackId, t: ch.t, title: ch.title }),
+    ),
+    // Suggested clips (creator approves before publishing).
+    ...assembled.clipCandidates.map((clip) =>
+      db.insert(clips).values({
         id: newId('clp'),
         trackId,
         startSeconds: clip.startSeconds,
         endSeconds: clip.endSeconds,
         peakSeconds: clip.peakSeconds,
-        status: 'suggested' as const,
+        status: 'suggested',
         assetKey: null,
         score: clip.score,
-      })),
-    );
-  }
-
-  await db
-    .update(liveSessions)
-    .set({
-      status: 'ended',
-      endedAt: session.endedAt ?? now,
-      trackId,
-      peakViewers: timeline.peakViewers,
-    })
-    .where(eq(liveSessions.id, sessionId));
+      }),
+    ),
+    db
+      .update(liveSessions)
+      .set({
+        status: 'ended',
+        endedAt: session.endedAt ?? now,
+        trackId,
+        peakViewers: timeline.peakViewers,
+      })
+      .where(eq(liveSessions.id, sessionId)),
+  ]);
 
   return {
     trackId,
     totalReactions: assembled.totalReactions,
-    markerCount,
+    markerCount: markers.length,
     clipCount: assembled.clipCandidates.length,
     peakViewers: timeline.peakViewers,
   };

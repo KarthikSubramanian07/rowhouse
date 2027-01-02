@@ -5,7 +5,7 @@
  * must be proven with a token minted over the Pages /api proxy (first-party
  * cookies) and presented as `?token=` on the WS URL.
  */
-import type { Env } from '../env.js';
+import { type Env, isDevEnvironment } from '../env.js';
 
 export interface ChatClaims {
   /** Live session id (`lvs_...`). */
@@ -40,6 +40,17 @@ function fromBase64Url(s: string): Uint8Array {
 export function signingKey(env: Env): string {
   return env.SESSION_PEPPER?.trim() || `rowhouse-dev:${env.APP_ORIGIN}`;
 }
+
+/**
+ * Without SESSION_PEPPER the signing key above is public, so anyone can sign any
+ * name. Outside development such tokens are honoured as guests only: rooms and
+ * reactions keep working, but nobody can chat as somebody else.
+ */
+export function canProveIdentity(env: Env): boolean {
+  return Boolean(env.SESSION_PEPPER?.trim()) || isDevEnvironment(env);
+}
+
+export const guestName = () => `guest-${crypto.randomUUID().slice(0, 8)}`;
 
 async function hmacSign(secret: string, payload: string): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -92,6 +103,7 @@ export async function verifyChatToken(
     if (typeof claims.exp !== 'number' || claims.exp < Math.floor(Date.now() / 1000)) return null;
     if (typeof claims.name !== 'string' || claims.name.length === 0) return null;
     if (typeof claims.chat !== 'boolean') return null;
+    if (!canProveIdentity(env)) return { ...claims, uid: null, name: guestName(), chat: false };
     return claims;
   } catch {
     return null;

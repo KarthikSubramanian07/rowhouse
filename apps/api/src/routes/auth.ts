@@ -9,7 +9,7 @@ import {
   SESSION_COOKIE,
   sessionCookieOptions,
 } from '../auth/session.js';
-import type { Env } from '../env.js';
+import { type Env, isDevEnvironment } from '../env.js';
 import { badRequest } from '../lib/http.js';
 import { getOrCreateDevUser, upsertOAuthUser } from '../services/users.js';
 import type { AppEnv } from '../types.js';
@@ -19,24 +19,27 @@ export const authRoutes = new Hono<AppEnv>();
 const isSecure = (origin: string) => origin.startsWith('https://');
 
 function allowDevLogin(env: Env): boolean {
-  const origin = env.PUBLIC_API_ORIGIN;
-  if (origin.includes('localhost') || origin.includes('127.0.0.1')) return true;
-  return env.ALLOW_DEV_LOGIN === '1';
+  return isDevEnvironment(env) || env.ALLOW_DEV_LOGIN === '1';
 }
 
-authRoutes.get('/me', (c) =>
-  c.json({ user: c.get('user') ?? null, google: googleConfigured(c.env) }),
-);
+authRoutes.get('/me', (c) => {
+  // Using the site extends the stored session, so renew the cookie to match.
+  // Every page calls this from the browser; server-side page fetches drop cookies.
+  const token = getCookie(c, SESSION_COOKIE);
+  if (c.get('user') && token)
+    setCookie(c, SESSION_COOKIE, token, sessionCookieOptions(isSecure(c.env.APP_ORIGIN)));
+  return c.json({ user: c.get('user') ?? null, google: googleConfigured(c.env) });
+});
 
 authRoutes.get('/google', async (c) => {
   if (!googleConfigured(c.env))
-    return c.redirect(`${c.env.APP_ORIGIN}/login?error=google_unavailable`);
+    return c.redirect(`${c.env.APP_ORIGIN}/?signin_error=google_unavailable`);
   const state = generateState();
   const codeVerifier = generateCodeVerifier();
   const url = googleClient(c.env).createAuthorizationURL(state, codeVerifier, GOOGLE_SCOPES);
   const opts = {
     httpOnly: true,
-    secure: isSecure(c.env.PUBLIC_API_ORIGIN),
+    secure: isSecure(c.env.APP_ORIGIN),
     sameSite: 'Lax',
     path: '/',
     maxAge: 600,
@@ -54,24 +57,24 @@ authRoutes.get('/google/callback', async (c) => {
   deleteCookie(c, 'g_state');
   deleteCookie(c, 'g_verifier');
   if (!code || !state || !storedState || state !== storedState || !verifier) {
-    return c.redirect(`${c.env.APP_ORIGIN}/login?error=oauth_state`);
+    return c.redirect(`${c.env.APP_ORIGIN}/?signin_error=oauth_state`);
   }
   try {
     const tokens = await googleClient(c.env).validateAuthorizationCode(code, verifier);
     const profile = decodeIdToken(tokens.idToken());
     const user = await upsertOAuthUser(c.get('db'), 'google', profile);
     const token = await createSession(c.get('db'), user.id, c.env.SESSION_PEPPER);
-    setCookie(c, SESSION_COOKIE, token, sessionCookieOptions(isSecure(c.env.PUBLIC_API_ORIGIN)));
+    setCookie(c, SESSION_COOKIE, token, sessionCookieOptions(isSecure(c.env.APP_ORIGIN)));
     return c.redirect(`${c.env.APP_ORIGIN}/`);
   } catch {
-    return c.redirect(`${c.env.APP_ORIGIN}/login?error=oauth_failed`);
+    return c.redirect(`${c.env.APP_ORIGIN}/?signin_error=oauth_failed`);
   }
 });
 
 /**
  * Zero-secret local login. Enabled only when Google OAuth is not configured AND
- * either the API origin is localhost or ALLOW_DEV_LOGIN=1 is set. This prevents
- * accidental creator/pro demo accounts on a public workers.dev deploy.
+ * either ENVIRONMENT=development (set by `pnpm dev`) or ALLOW_DEV_LOGIN=1. This
+ * prevents accidental creator/pro demo accounts on a public workers.dev deploy.
  */
 authRoutes.post('/dev', async (c) => {
   if (googleConfigured(c.env))
@@ -83,7 +86,7 @@ authRoutes.post('/dev', async (c) => {
     );
   const user = await getOrCreateDevUser(c.get('db'));
   const token = await createSession(c.get('db'), user.id, c.env.SESSION_PEPPER);
-  setCookie(c, SESSION_COOKIE, token, sessionCookieOptions(isSecure(c.env.PUBLIC_API_ORIGIN)));
+  setCookie(c, SESSION_COOKIE, token, sessionCookieOptions(isSecure(c.env.APP_ORIGIN)));
   return c.json({ user });
 });
 

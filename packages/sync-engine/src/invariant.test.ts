@@ -27,12 +27,15 @@ describe('no raw film audio persisted', () => {
 
   it('retains no reference to the input PCM (mutating it afterwards is inert)', () => {
     const input = Float32Array.from(cap);
-    const before = captureToFingerprint(input, 8000);
-    // Corrupt the original buffer; a retained reference would change the result.
+    const fp = captureToFingerprint(input, 8000);
+    const hashes = Array.from(fp.hashes);
+    const times = Array.from(fp.times);
+    // Corrupt the original buffer; a view over it would change with it.
     input.fill(0);
-    const after = captureToFingerprint(Float32Array.from(cap), 8000);
-    expect(Array.from(before.hashes)).toEqual(Array.from(after.hashes));
-    expect(Array.from(before.times)).toEqual(Array.from(after.times));
+    expect(Array.from(fp.hashes)).toEqual(hashes);
+    expect(Array.from(fp.times)).toEqual(times);
+    expect(fp.hashes.buffer).not.toBe(input.buffer);
+    expect(fp.times.buffer).not.toBe(input.buffer);
   });
 
   it('a fingerprint cannot be inverted back into audio samples', () => {

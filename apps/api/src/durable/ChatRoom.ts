@@ -140,7 +140,9 @@ export class ChatRoom extends DurableObject<Env> {
       return;
     }
     if (msg.kind === 'reaction') {
-      const count = Number(this.sql().exec('SELECT COUNT(*) AS c FROM reactions').one().c ?? 0);
+      // Reactions are never deleted, so the last rowid is the count. COUNT(*)
+      // would read (and bill) every row on every reaction.
+      const count = Number(this.sql().exec('SELECT MAX(rowid) AS c FROM reactions').one().c ?? 0);
       if (count >= MAX_REACTIONS) return;
       this.sql().exec(
         'INSERT INTO reactions (t, type, at) VALUES (?, ?, ?)',
@@ -170,11 +172,11 @@ export class ChatRoom extends DurableObject<Env> {
     } catch {
       /* already closed */
     }
-    this.broadcastPresence();
+    this.broadcastPresence(ws);
   }
 
-  override async webSocketError(): Promise<void> {
-    this.broadcastPresence();
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    this.broadcastPresence(ws);
   }
 
   private backfill(ws: WebSocket): void {
@@ -206,8 +208,9 @@ export class ChatRoom extends DurableObject<Env> {
     }
   }
 
-  private broadcastPresence(): void {
-    const viewers = this.ctx.getWebSockets().length;
+  /** `leaving` is still listed by the runtime while its close handler runs. */
+  private broadcastPresence(leaving?: WebSocket): void {
+    const viewers = this.ctx.getWebSockets().filter((ws) => ws !== leaving).length;
     const prevPeak = Number(
       this.sql().exec("SELECT v FROM meta WHERE k='peak'").toArray()[0]?.v ?? 0,
     );

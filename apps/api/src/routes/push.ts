@@ -42,17 +42,13 @@ pushRoutes.post('/subscribe', requireAuth, async (c) => {
   if (!parsed.success) throw badRequest('invalid_subscription');
   const db = c.get('db');
   const sub = parsed.data;
+  const owner = { userId: c.get('user')!.id, p256dh: sub.keys.p256dh, auth: sub.keys.auth };
   if (!isAllowedPushEndpoint(sub.endpoint)) throw badRequest('invalid_endpoint');
   await db
     .insert(pushSubscriptions)
-    .values({
-      id: newId('sub'),
-      userId: c.get('user')!.id,
-      endpoint: sub.endpoint,
-      p256dh: sub.keys.p256dh,
-      auth: sub.keys.auth,
-    })
-    .onConflictDoNothing();
+    .values({ id: newId('sub'), endpoint: sub.endpoint, ...owner })
+    // One endpoint is one browser: it belongs to whoever subscribed there last.
+    .onConflictDoUpdate({ target: pushSubscriptions.endpoint, set: owner });
   return c.json({ ok: true, provider: c.get('providers').push.name });
 });
 

@@ -4,6 +4,7 @@ import type { Film, MediaType } from '@rowhouse/types';
 import { desc, eq, sql } from 'drizzle-orm';
 import type { TmdbProvider } from '../adapters/index.js';
 import { mockFilmBySlug } from '../adapters/tmdb.js';
+import { conflict } from '../lib/http.js';
 
 type FilmColumns = Omit<typeof films.$inferSelect, 'createdAt'>;
 
@@ -46,7 +47,15 @@ export async function ensureFilm(
   const resolved = await tmdb.getByTmdb(input.tmdbId, input.mediaType, input.season, input.episode);
   if (!resolved) return null;
   await insertFilm(db, resolved);
-  return resolved;
+  const stored = await db.select().from(films).where(eq(films.slug, resolved.slug)).get();
+  // Slugs carry no year, so a remake can collide with the original. Refuse it
+  // rather than file the commentary under the wrong film.
+  if (stored && (stored.tmdbId !== resolved.tmdbId || stored.mediaType !== resolved.mediaType))
+    throw conflict(
+      'film_title_taken',
+      `Rowhouse already has a different film called "${stored.title}"${stored.year ? ` (${stored.year})` : ''}, and can only keep one per title for now.`,
+    );
+  return stored ? rowToFilm(stored) : resolved;
 }
 
 /** Look up a film by slug: DB first, then the curated mock catalog (lazy insert). */

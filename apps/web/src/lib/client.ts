@@ -1,3 +1,12 @@
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** Browser-side API client. Always same-origin (/api/*) so cookies flow. */
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -13,7 +22,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* ignore */
     }
-    throw new Error(code);
+    throw new ApiError(res.status, code);
   }
   return (await res.json()) as T;
 }

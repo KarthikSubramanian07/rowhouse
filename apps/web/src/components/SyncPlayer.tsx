@@ -3,7 +3,11 @@ import { formatTimecode, type ReactionType } from '@rowhouse/types';
 import { Button, ReactionBar, SyncLock, TimeCode, Waveform } from '@rowhouse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/client';
-import { startMicCapture } from '../lib/sync-capture';
+import { parseTimecode } from '../lib/film-time';
+import { createMicListener } from '../lib/mic-listener';
+
+/** A match normally lands within ten seconds; past this it is not going to. */
+const LISTEN_TIMEOUT_MS = 30_000;
 
 export interface TrackDetail {
   track: {
@@ -25,9 +29,9 @@ export interface TrackDetail {
 
 export default function SyncPlayer({ detail }: { detail: TrackDetail }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const sessionRef = useRef<LiveSyncSession | null>(null);
-  const stopMicRef = useRef<(() => void) | null>(null);
-  const listenLogged = useRef(false);
+  const [mic] = useState(() => createMicListener());
+  const syncAttempt = useRef(0);
+  const logged = useRef({ start: false, end: false });
 
   const [position, setPosition] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -37,7 +41,23 @@ export default function SyncPlayer({ detail }: { detail: TrackDetail }) {
   const [note, setNote] = useState<string | null>(null);
   const duration = detail.track.durationSeconds;
 
-  useEffect(() => () => stopMicRef.current?.(), []);
+  useEffect(
+    () => () => {
+      syncAttempt.current++;
+      mic.stop();
+    },
+    [mic],
+  );
+
+  /** Report the start and the end of a listen, once each per visit. */
+  function logListen(moment: 'start' | 'end') {
+    if (logged.current[moment]) return;
+    logged.current[moment] = true;
+    void api(`/tracks/${detail.track.id}/listen`, {
+      method: 'POST',
+      body: JSON.stringify({ completed: moment === 'end' }),
+    }).catch(() => {});
+  }
 
   function togglePlay() {
     const audio = audioRef.current;
@@ -46,13 +66,6 @@ export default function SyncPlayer({ detail }: { detail: TrackDetail }) {
       void audio
         .play()
         .catch(() => setNote('Commentary audio is not available for this demo track.'));
-      if (!listenLogged.current) {
-        listenLogged.current = true;
-        void api(`/tracks/${detail.track.id}/listen`, {
-          method: 'POST',
-          body: JSON.stringify({ completed: false }),
-        }).catch(() => {});
-      }
     } else {
       audio.pause();
     }
@@ -64,45 +77,72 @@ export default function SyncPlayer({ detail }: { detail: TrackDetail }) {
     setPosition(seconds);
   }
 
+  /** Release the microphone and abandon a fingerprint download in progress. */
+  function stopSync() {
+    syncAttempt.current++;
+    mic.stop();
+  }
+
+  function cancelSync() {
+    stopSync();
+    setSyncStatus('idle');
+  }
+
   /** Hold up your phone: match the film audio and jump the commentary to that frame. */
   async function startSync() {
     if (!detail.fingerprintUrl) {
       setNote('This track has no fingerprint map yet. Use the manual position below.');
       return;
     }
+    stopSync();
+    const attempt = syncAttempt.current;
+    const fail = (message: string) => {
+      if (attempt !== syncAttempt.current) return;
+      setSyncStatus('idle');
+      setNote(message);
+    };
     setNote(null);
     setSyncStatus('listening');
+
+    let session: LiveSyncSession;
     try {
-      const buf = await fetch(detail.fingerprintUrl).then((r) => r.arrayBuffer());
-      const session = new LiveSyncSession(FingerprintMap.deserialize(buf));
-      sessionRef.current = session;
-      stopMicRef.current = (
-        await startMicCapture((chunk, sr) => {
+      const res = await fetch(detail.fingerprintUrl);
+      if (!res.ok) throw new Error(`fingerprint_${res.status}`);
+      session = new LiveSyncSession(FingerprintMap.deserialize(await res.arrayBuffer()));
+    } catch {
+      fail('Could not load this track’s fingerprint map. Use the manual position below.');
+      return;
+    }
+    if (attempt !== syncAttempt.current) return;
+
+    try {
+      await mic.start({
+        timeoutMs: LISTEN_TIMEOUT_MS,
+        onTimeout: () =>
+          fail(
+            'Could not find your place in the film. Turn it up and try again, or enter it below.',
+          ),
+        onChunk: (chunk, sr) => {
           const s = session.pushCapture(chunk, sr);
           setSyncStatus(s.status);
           setConfidence(s.confidence);
           if (s.status === 'locked') {
+            mic.stop();
             seek(s.positionSeconds);
             void audioRef.current?.play().catch(() => {});
-            stopMicRef.current?.();
-            stopMicRef.current = null;
           }
-        })
-      ).stop;
+        },
+      });
     } catch {
-      setSyncStatus('idle');
-      setNote('Could not access the microphone. Use the manual position below.');
+      fail('Could not access the microphone. Use the manual position below.');
     }
   }
 
   function applyManual() {
-    const parts = manual.split(':').map((n) => Number.parseInt(n, 10));
-    let seconds = 0;
-    if (parts.length === 2 && parts.every((n) => Number.isFinite(n)))
-      seconds = parts[0]! * 60 + parts[1]!;
-    else if (parts.length === 3) seconds = parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
-    else return;
-    seek(Math.min(duration, Math.max(0, seconds)));
+    const seconds = parseTimecode(manual);
+    if (seconds === null) return;
+    if (syncStatus === 'listening') cancelSync();
+    seek(Math.min(duration, seconds));
     void audioRef.current?.play().catch(() => {});
   }
 
@@ -114,14 +154,14 @@ export default function SyncPlayer({ detail }: { detail: TrackDetail }) {
         src={detail.audioUrl}
         preload="none"
         onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          setPlaying(true);
+          logListen('start');
+        }}
         onPause={() => setPlaying(false)}
         onEnded={() => {
           setPlaying(false);
-          void api(`/tracks/${detail.track.id}/listen`, {
-            method: 'POST',
-            body: JSON.stringify({ completed: true }),
-          }).catch(() => {});
+          logListen('end');
         }}
       />
 
@@ -173,8 +213,12 @@ export default function SyncPlayer({ detail }: { detail: TrackDetail }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={startSync}>
-            {syncStatus === 'listening' ? 'Listening...' : 'Sync to my film'}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={syncStatus === 'listening' ? cancelSync : startSync}
+          >
+            {syncStatus === 'listening' ? 'Stop listening' : 'Sync to my film'}
           </Button>
         </div>
       </div>
