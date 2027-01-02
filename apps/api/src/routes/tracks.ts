@@ -177,13 +177,28 @@ trackRoutes.get('/:id/audio', async (c) => {
     .where(eq(tracks.id, c.req.param('id')))
     .get();
   if (!track) throw notFound('track_not_found');
-  const range = c.req.header('range');
-  const obj = await requireBucket(c.env.AUDIO).get(
-    track.audioKey,
-    range ? { range: parseRange(range) } : undefined,
-  );
-  if (!obj) throw notFound('audio_not_found');
+  const bucket = requireBucket(c.env.AUDIO);
   const headers = new Headers();
+  const requested = parseRange(c.req.header('range'));
+  let range: { offset: number; length: number } | undefined;
+  if (requested) {
+    // The size is needed up front: it goes in Content-Range, and R2 rejects a
+    // range past the end of the object.
+    const head = await bucket.head(track.audioKey);
+    if (!head) throw notFound('audio_not_found');
+    const start = requested.start ?? Math.max(0, head.size - requested.end);
+    const end = requested.start === null ? head.size - 1 : Math.min(requested.end, head.size - 1);
+    if (start > end) {
+      return new Response(null, {
+        status: 416,
+        headers: { 'content-range': `bytes */${head.size}` },
+      });
+    }
+    range = { offset: start, length: end - start + 1 };
+    headers.set('content-range', `bytes ${start}-${end}/${head.size}`);
+  }
+  const obj = await bucket.get(track.audioKey, range && { range });
+  if (!obj) throw notFound('audio_not_found');
   obj.writeHttpMetadata(headers);
   // Force a safe audio content type and forbid MIME sniffing, so the response can
   // never be interpreted as HTML/script on this (cookie-bearing) origin.
@@ -248,10 +263,16 @@ trackRoutes.get('/:id/clips', async (c) => {
   return c.json({ clips: rows });
 });
 
-function parseRange(header: string): { offset: number; length?: number } {
-  const m = /bytes=(\d+)-(\d*)/.exec(header);
-  if (!m) return { offset: 0 };
-  const offset = Number.parseInt(m[1]!, 10);
-  const end = m[2] ? Number.parseInt(m[2], 10) : undefined;
-  return end !== undefined ? { offset, length: end - offset + 1 } : { offset };
+/**
+ * Parse a single byte range: `a-b`, `a-`, or `-n` for the last n bytes, which
+ * comes back with a null start. Anything else is ignored, as RFC 9110 allows,
+ * and the whole file is sent.
+ */
+function parseRange(header: string | undefined): { start: number | null; end: number } | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) return { start: null, end: Number(m[2]) };
+  const start = Number(m[1]);
+  const end = m[2] ? Number(m[2]) : Number.POSITIVE_INFINITY;
+  return end < start ? null : { start, end };
 }

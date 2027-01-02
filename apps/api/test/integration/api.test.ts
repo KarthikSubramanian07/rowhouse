@@ -180,6 +180,44 @@ describe('PATCH /creators/me', () => {
   });
 });
 
+async function createTrack() {
+  const body = { filmSlug: FILM, title: 'Take', durationSeconds: 60 };
+  return (await api.json<{ trackId: string }>('POST', '/tracks', body)).trackId;
+}
+
+describe('audio ranges', () => {
+  const audio = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
+  let path: string;
+  beforeAll(async () => {
+    path = `/tracks/${await createTrack()}/audio`;
+    const put = await api.request('PUT', path, audio, { 'content-type': 'audio/mpeg' });
+    expect(put.status).toBe(200);
+  });
+
+  it.each([
+    ['bytes=0-', 206, 'bytes 0-999/1000', 1000, 0],
+    ['bytes=100-199', 206, 'bytes 100-199/1000', 100, 100],
+    ['bytes=990-5000', 206, 'bytes 990-999/1000', 10, 990],
+    ['bytes=-10', 206, 'bytes 990-999/1000', 10, 990],
+    ['bytes=-5000', 206, 'bytes 0-999/1000', 1000, 0],
+    ['bytes=50-10', 200, null, 1000, 0],
+    ['bytes=0-1,5-6', 200, null, 1000, 0],
+    ['bytes=-', 200, null, 1000, 0],
+  ])('%s', async (range, status, contentRange, length, start) => {
+    const res = await api.request('GET', path, undefined, { range });
+    expect(res.status).toBe(status);
+    expect(res.headers.get('content-range')).toBe(contentRange);
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(body).toEqual(audio.slice(start, start + length));
+  });
+
+  it.each(['bytes=5000-', 'bytes=1000-', 'bytes=-0'])('%s is unsatisfiable', async (range) => {
+    const res = await api.request('GET', path, undefined, { range });
+    expect(res.status).toBe(416);
+    expect(res.headers.get('content-range')).toBe('bytes */1000');
+  });
+});
+
 describe('POST /films/link', () => {
   const link = (tmdbId: number) =>
     api.request('POST', '/films/link', { tmdbId, mediaType: 'movie' });
