@@ -125,3 +125,76 @@ describe('GET /live/now', () => {
     expect(res.upcoming.some((s) => s.id.startsWith('stale'))).toBe(false);
   });
 });
+
+describe('GET /live/mine', () => {
+  it("lists only the creator's own open sessions", async () => {
+    const live = await goLive();
+    const scheduled = await schedule();
+    const ended = await goLive();
+    await api.json('POST', `/live/${ended}/end`);
+    await run(
+      "INSERT INTO users (id, email, display_name, handle) VALUES ('other', 'o@x', 'Other', 'other')",
+    );
+    await run(
+      `INSERT INTO live_sessions (id, creator_id, film_slug, title, status)
+       VALUES ('theirs', 'other', ?, 'x', 'live')`,
+      FILM,
+    );
+    await run(
+      `INSERT INTO live_sessions (id, creator_id, film_slug, title, status, scheduled_for)
+       VALUES ('abandoned', ?, ?, 'x', 'scheduled', ?)`,
+      demoId,
+      FILM,
+      now() - 48 * HOUR,
+    );
+    const { sessions } = await api.json<{ sessions: { id: string; status: string }[] }>(
+      'GET',
+      '/live/mine',
+    );
+    expect(sessions).toContainEqual(expect.objectContaining({ id: live, status: 'live' }));
+    expect(sessions).toContainEqual(
+      expect.objectContaining({ id: scheduled, status: 'scheduled' }),
+    );
+    expect(sessions.map((s) => s.id)).not.toContain(ended);
+    expect(sessions.map((s) => s.id)).not.toContain('theirs');
+    expect(sessions.map((s) => s.id)).not.toContain('abandoned');
+    expect((await api.request('GET', '/live/mine', undefined, { cookie: '' })).status).toBe(401);
+  });
+});
+
+describe('PATCH /creators/me', () => {
+  const me = async () =>
+    (
+      await api.json<{ creator: { name: string; bio: string | null; tone: string | null } }>(
+        'GET',
+        '/creators/demo',
+      )
+    ).creator;
+
+  it('changes only the fields that were sent', async () => {
+    await api.json('PATCH', '/creators/me', { displayName: 'A', bio: 'my bio', tone: 'comedic' });
+    await api.json('PATCH', '/creators/me', { displayName: 'B' });
+    expect(await me()).toMatchObject({ name: 'B', bio: 'my bio', tone: 'comedic' });
+    await api.json('PATCH', '/creators/me', { displayName: 'B', bio: '' });
+    expect(await me()).toMatchObject({ bio: null, tone: 'comedic' });
+  });
+});
+
+describe('POST /films/link', () => {
+  const link = (tmdbId: number) =>
+    api.request('POST', '/films/link', { tmdbId, mediaType: 'movie' });
+
+  it('returns the stored film', async () => {
+    const res = await link(1018);
+    expect(await res.json()).toMatchObject({ film: { slug: FILM, tmdbId: 1018 } });
+  });
+
+  it('refuses a film whose page address already belongs to another film', async () => {
+    await run(
+      "INSERT INTO films (slug, tmdb_id, media_type, title) VALUES ('parasite', 1, 'movie', 'Parasite')",
+    );
+    const res = await link(496243);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'film_title_taken' });
+  });
+});

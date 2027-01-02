@@ -30,14 +30,17 @@ creatorRoutes.patch('/me', requireAuth, async (c) => {
   if (!parsed.success) throw badRequest('invalid_profile');
   const db = c.get('db');
   const user = c.get('user')!;
-  await db.update(users).set({ displayName: parsed.data.displayName }).where(eq(users.id, user.id));
-  await db
-    .insert(creators)
-    .values({ userId: user.id, bio: parsed.data.bio ?? null, tone: parsed.data.tone ?? null })
-    .onConflictDoUpdate({
-      target: creators.userId,
-      set: { bio: parsed.data.bio ?? null, tone: parsed.data.tone ?? null },
-    });
+  const { displayName, bio, tone } = parsed.data;
+  await db.update(users).set({ displayName }).where(eq(users.id, user.id));
+  // An absent field keeps its stored value; an empty bio clears it.
+  const changes = {
+    ...(bio === undefined ? {} : { bio: bio || null }),
+    ...(tone === undefined ? {} : { tone }),
+  };
+  const insert = db.insert(creators).values({ userId: user.id, ...changes });
+  await (Object.keys(changes).length > 0
+    ? insert.onConflictDoUpdate({ target: creators.userId, set: changes })
+    : insert.onConflictDoNothing());
   return c.json({ ok: true });
 });
 

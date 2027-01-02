@@ -3,6 +3,7 @@ import Base from '../../layouts/Base.astro';
 import Studio from '../../components/Studio';
 import type { StudioUser } from '../../components/Studio';
 import { apiFetch } from '../../lib/runtime';
+import type { SavedProfile } from '../../lib/profile';
 
 export const prerender = false;
 
@@ -13,6 +14,9 @@ interface Me {
 
 const me = await apiFetch<Me>(Astro, '/auth/me');
 const user = me?.user ?? null;
+const page = user
+  ? await apiFetch<{ creator: SavedProfile }>(Astro, `/creators/${user.handle}`)
+  : null;
 
 const title = 'Studio | Rowhouse';
 const description = 'Go live, drop mini-takes, and turn every session into a searchable track.';
@@ -27,7 +31,7 @@ const description = 'Go live, drop mini-takes, and turn every session into a sea
 
     {user ? (
       <div class="mt-8">
-        <Studio me={user} client:only="react" />
+        <Studio me={user} profile={page?.creator ?? null} client:only="react" />
       </div>
     ) : (
       <div class="mt-8 rounded-lg border border-border bg-surface p-6">

@@ -3,7 +3,7 @@ import { scheduleSessionSchema } from '@rowhouse/types';
 import { and, asc, eq, gte, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { mintChatToken, verifyChatToken } from '../auth/chatToken.js';
-import { requireCreator } from '../auth/middleware.js';
+import { requireAuth, requireCreator } from '../auth/middleware.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http.js';
 import { newId } from '../lib/ids.js';
 import { getFilmBySlug } from '../services/films.js';
@@ -74,6 +74,33 @@ liveRoutes.get('/now', async (c) => {
     else upcoming.push(item);
   }
   return c.json({ live, upcoming });
+});
+
+/** The signed-in creator's sessions that can still be started or ended. */
+liveRoutes.get('/mine', requireAuth, async (c) => {
+  const dayAgo = Math.floor(Date.now() / 1000) - 86_400;
+  const sessions = await c
+    .get('db')
+    .select({
+      id: liveSessions.id,
+      title: liveSessions.title,
+      status: liveSessions.status,
+      scheduledFor: liveSessions.scheduledFor,
+    })
+    .from(liveSessions)
+    .where(
+      and(
+        eq(liveSessions.creatorId, c.get('user')!.id),
+        or(
+          eq(liveSessions.status, 'live'),
+          and(eq(liveSessions.status, 'scheduled'), gte(liveSessions.scheduledFor, dayAgo)),
+        ),
+      ),
+    )
+    .orderBy(asc(liveSessions.status), asc(liveSessions.scheduledFor))
+    .limit(20)
+    .all();
+  return c.json({ sessions });
 });
 
 liveRoutes.get('/:id', async (c) => {

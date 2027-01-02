@@ -14,6 +14,7 @@ import {
 } from '@rowhouse/ui';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/client';
+import { profileChanges, type SavedProfile } from '../lib/profile';
 
 export interface StudioUser {
   id?: string;
@@ -32,9 +33,11 @@ interface FilmResult {
   posterPath: string | null;
 }
 
-interface CreatedSession {
+interface StudioSession {
   id: string;
-  status: string;
+  title: string;
+  status: 'scheduled' | 'live' | 'ended';
+  scheduledFor: number | null;
 }
 
 interface EndResult {
@@ -56,6 +59,23 @@ function FilmSearch({
   const [q, setQ] = useState('');
   const [results, setResults] = useState<FilmResult[]>([]);
   const [busy, setBusy] = useState(false);
+  const [linking, setLinking] = useState(false);
+
+  /** Search results are not stored yet; link the film so it can take commentary. */
+  async function pick(f: FilmResult) {
+    setLinking(true);
+    try {
+      const { film } = await api<{ film: FilmResult }>('/films/link', {
+        method: 'POST',
+        body: JSON.stringify({ tmdbId: f.tmdbId, mediaType: f.mediaType }),
+      });
+      onSelect(film);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not pick that film.');
+    } finally {
+      setLinking(false);
+    }
+  }
 
   useEffect(() => {
     const query = q.trim();
@@ -118,9 +138,10 @@ function FilmSearch({
           ) : (
             results.map((f) => (
               <button
-                key={f.slug}
+                key={`${f.mediaType}-${f.tmdbId}`}
                 type="button"
-                onClick={() => onSelect(f)}
+                onClick={() => pick(f)}
+                disabled={linking}
                 className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm text-text-mid transition-colors hover:bg-surface-2 hover:text-text-hi"
               >
                 <span>{f.title}</span>
@@ -134,14 +155,102 @@ function FilmSearch({
   );
 }
 
-export default function Studio({ me }: { me: StudioUser }) {
+/** Go live / End controls for one session, and its replay link once it is saved. */
+function SessionControls({ initial }: { initial: StudioSession }) {
+  const [session, setSession] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [endResult, setEndResult] = useState<EndResult | null>(null);
+
+  async function goLive() {
+    setBusy(true);
+    try {
+      await api(`/live/${session.id}/start`, { method: 'POST' });
+      setSession({ ...session, status: 'live' });
+      toast.success('You’re live.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not go live.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function endAndSave() {
+    setBusy(true);
+    try {
+      const result = await api<EndResult>(`/live/${session.id}/end`, { method: 'POST' });
+      setEndResult(result);
+      setSession({ ...session, status: 'ended' });
+      toast.success('Saved as a track.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not end the session.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <li className="rounded-md border border-border bg-surface-2 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm text-text-hi [overflow-wrap:anywhere]">{session.title}</p>
+          <p className="mt-1 font-mono text-xs text-text-dim">
+            <span className="text-accent-hi">{session.status}</span>
+            {session.status === 'scheduled' && session.scheduledFor
+              ? ` · ${new Date(session.scheduledFor * 1000).toLocaleString()}`
+              : ''}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={`/live/${session.id}`}
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-text-mid transition-colors hover:text-text-hi"
+          >
+            Open live page
+          </a>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={goLive}
+            disabled={busy || session.status !== 'scheduled'}
+          >
+            Go live
+          </Button>
+          <Button size="sm" onClick={endAndSave} disabled={busy || session.status !== 'live'}>
+            End &amp; save
+          </Button>
+        </div>
+      </div>
+
+      {endResult && (
+        <div className="mt-4 border-t border-border pt-4">
+          <p className="text-sm text-text-hi">Your live session is now a searchable async track.</p>
+          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-xs text-text-dim">
+            <span>{endResult.markerCount} markers</span>
+            <span>{endResult.clipCount} clip suggestions</span>
+            <span>{endResult.totalReactions} reactions</span>
+            <span>peak {endResult.peakViewers}</span>
+          </div>
+          <a
+            href={`/track/${endResult.trackId}`}
+            className="mt-3 inline-block rounded-md bg-accent px-3 py-2 text-sm font-medium text-text-hi hover:bg-accent-deep"
+          >
+            Open the replay track
+          </a>
+        </div>
+      )}
+    </li>
+  );
+}
+
+export default function Studio({ me, profile }: { me: StudioUser; profile: SavedProfile | null }) {
   // Become a creator
   const [becoming, setBecoming] = useState(false);
 
   // Profile
   const [displayName, setDisplayName] = useState(me.displayName);
-  const [bio, setBio] = useState('');
-  const [tone, setTone] = useState<Tone>('analytical');
+  const [saved, setSaved] = useState<SavedProfile>(profile ?? { bio: null, tone: null });
+  const [bio, setBio] = useState(saved.bio ?? '');
+  const [tone, setTone] = useState<Tone | ''>(saved.tone ?? '');
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Schedule a live session
@@ -151,9 +260,7 @@ export default function Studio({ me }: { me: StudioUser }) {
   const [liveWhen, setLiveWhen] = useState('');
   const [livePlatform, setLivePlatform] = useState('');
   const [scheduling, setScheduling] = useState(false);
-  const [session, setSession] = useState<CreatedSession | null>(null);
-  const [sessionBusy, setSessionBusy] = useState(false);
-  const [endResult, setEndResult] = useState<EndResult | null>(null);
+  const [sessions, setSessions] = useState<StudioSession[]>([]);
 
   // Mini-take
   const [takeFilm, setTakeFilm] = useState<FilmResult | null>(null);
@@ -161,6 +268,13 @@ export default function Studio({ me }: { me: StudioUser }) {
   const [takeDuration, setTakeDuration] = useState('90');
   const [takingBusy, setTakingBusy] = useState(false);
   const [takeTrackId, setTakeTrackId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!me.isCreator) return;
+    api<{ sessions: StudioSession[] }>('/live/mine')
+      .then((r) => setSessions((added) => [...added, ...r.sessions]))
+      .catch(() => toast.error('Could not load your sessions. Reload to try again.'));
+  }, [me.isCreator]);
 
   async function becomeCreator() {
     setBecoming(true);
@@ -180,8 +294,9 @@ export default function Studio({ me }: { me: StudioUser }) {
     try {
       await api('/creators/me', {
         method: 'PATCH',
-        body: JSON.stringify({ displayName, bio: bio || undefined, tone }),
+        body: JSON.stringify(profileChanges(saved, { displayName, bio, tone })),
       });
+      setSaved({ bio: bio || null, tone: tone || null });
       toast.success('Profile saved.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not save profile.');
@@ -216,46 +331,19 @@ export default function Studio({ me }: { me: StudioUser }) {
         scheduledFor,
         ...(livePlatform.trim() ? { platform: livePlatform.trim() } : {}),
       };
-      const created = await api<CreatedSession>('/live', {
+      const { id } = await api<{ id: string }>('/live', {
         method: 'POST',
         body: JSON.stringify(body),
       });
-      setSession(created);
-      setEndResult(null);
+      setSessions((prev) => [
+        { id, title: body.title, status: 'scheduled', scheduledFor },
+        ...prev,
+      ]);
       toast.success('Live session scheduled.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not schedule.');
     } finally {
       setScheduling(false);
-    }
-  }
-
-  async function goLive() {
-    if (!session) return;
-    setSessionBusy(true);
-    try {
-      await api(`/live/${session.id}/start`, { method: 'POST' });
-      setSession({ ...session, status: 'live' });
-      toast.success('You’re live.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not go live.');
-    } finally {
-      setSessionBusy(false);
-    }
-  }
-
-  async function endAndSave() {
-    if (!session) return;
-    setSessionBusy(true);
-    try {
-      const result = await api<EndResult>(`/live/${session.id}/end`, { method: 'POST' });
-      setEndResult(result);
-      setSession({ ...session, status: 'ended' });
-      toast.success('Saved as a track.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not end the session.');
-    } finally {
-      setSessionBusy(false);
     }
   }
 
@@ -342,9 +430,10 @@ export default function Studio({ me }: { me: StudioUser }) {
               <select
                 id="tone"
                 value={tone}
-                onChange={(e) => setTone(e.target.value as Tone)}
+                onChange={(e) => setTone(e.target.value as Tone | '')}
                 className={selectClass}
               >
+                {saved.tone === null && <option value="">Not set</option>}
                 {TONES.map((t) => (
                   <option key={t} value={t}>
                     {t}
@@ -420,65 +509,20 @@ export default function Studio({ me }: { me: StudioUser }) {
             </div>
           </form>
 
-          {/* Session controls: the live-to-on-demand flywheel. */}
-          {session && (
-            <div className="mt-6 rounded-md border border-border bg-surface-2 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="font-mono text-xs uppercase tracking-widest text-text-mid">
-                    Session
-                  </p>
-                  <p className="mt-1 font-mono text-sm text-text-hi">
-                    {session.id} · <span className="text-accent-hi">{session.status}</span>
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={`/live/${session.id}`}
-                    className="rounded-md border border-border px-3 py-1.5 text-sm text-text-mid transition-colors hover:text-text-hi"
-                  >
-                    Open live page
-                  </a>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={goLive}
-                    disabled={
-                      sessionBusy || session.status === 'live' || session.status === 'ended'
-                    }
-                  >
-                    Go live
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={endAndSave}
-                    disabled={sessionBusy || session.status === 'ended'}
-                  >
-                    End &amp; save
-                  </Button>
-                </div>
-              </div>
-
-              {endResult && (
-                <div className="mt-4 border-t border-border pt-4">
-                  <p className="text-sm text-text-hi">
-                    Your live session is now a searchable async track.
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-xs text-text-dim">
-                    <span>{endResult.markerCount} markers</span>
-                    <span>{endResult.clipCount} clip suggestions</span>
-                    <span>{endResult.totalReactions} reactions</span>
-                    <span>peak {endResult.peakViewers}</span>
-                  </div>
-                  <a
-                    href={`/track/${endResult.trackId}`}
-                    className="mt-3 inline-block rounded-md bg-accent px-3 py-2 text-sm font-medium text-text-hi hover:bg-accent-deep"
-                  >
-                    Open the replay track
-                  </a>
-                </div>
-              )}
-            </div>
+          {sessions.length > 0 && (
+            <section className="mt-6" aria-labelledby="your-sessions">
+              <h3
+                id="your-sessions"
+                className="font-mono text-xs uppercase tracking-widest text-text-mid"
+              >
+                Your sessions
+              </h3>
+              <ul className="mt-3 flex flex-col gap-3">
+                {sessions.map((s) => (
+                  <SessionControls key={s.id} initial={s} />
+                ))}
+              </ul>
+            </section>
           )}
         </CardBody>
       </Card>
