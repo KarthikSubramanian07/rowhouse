@@ -33,20 +33,20 @@ function whitenedDb(spec: Spectrogram): Float32Array {
   const { frames, bins, mag } = spec;
   const out = new Float32Array(frames * bins);
   const win = FP.peak.freqNeighborhood; // reuse freq neighborhood as smoothing width
+  // Double precision, so the sums match what stored maps were built from.
+  const db = new Float64Array(bins);
   for (let t = 0; t < frames; t++) {
     const base = t * bins;
+    for (let f = BAND_LO_BIN; f <= BAND_HI_BIN; f++) {
+      db[f] = 20 * Math.log10((mag[base + f] ?? 0) + EPS);
+    }
     // Running band mean (in dB) as the local floor estimate.
     for (let f = BAND_LO_BIN; f <= BAND_HI_BIN; f++) {
-      const db = 20 * Math.log10((mag[base + f] ?? 0) + EPS);
       let sum = 0;
-      let cnt = 0;
       const lo = Math.max(BAND_LO_BIN, f - win);
       const hi = Math.min(BAND_HI_BIN, f + win);
-      for (let g = lo; g <= hi; g++) {
-        sum += 20 * Math.log10((mag[base + g] ?? 0) + EPS);
-        cnt++;
-      }
-      out[base + f] = db - sum / cnt;
+      for (let g = lo; g <= hi; g++) sum += db[g]!;
+      out[base + f] = db[f]! - sum / (hi - lo + 1);
     }
   }
   return out;
