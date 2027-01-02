@@ -2,6 +2,7 @@ import { createDb } from '@rowhouse/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildProviders } from '../../src/adapters/index.js';
 import type { Env } from '../../src/env.js';
+import { handleQueue } from '../../src/queue.js';
 import { assembleLiveSession } from '../../src/services/live.js';
 import { type Api, LOCAL_VARS, startApi } from './server.js';
 
@@ -225,6 +226,57 @@ describe('audio ranges', () => {
     const res = await api.request('GET', path, undefined, { range });
     expect(res.status).toBe(416);
     expect(res.headers.get('content-range')).toBe('bytes */1000');
+  });
+});
+
+describe('with more than 100 follows', () => {
+  beforeAll(async () => {
+    await run(
+      `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 101)
+       INSERT INTO users (id, email, display_name, handle)
+       SELECT 'u' || i, 'u' || i || '@x', 'U', 'fan' || i FROM c`,
+    );
+  });
+
+  it('GET /feed returns the newest followed tracks', async () => {
+    await run(
+      "INSERT INTO follows (follower_id, creator_id) SELECT ?, id FROM users WHERE handle LIKE 'fan%'",
+      demoId,
+    );
+    await run(
+      `INSERT INTO tracks (id, film_slug, creator_id, title, audio_key, duration_seconds)
+       VALUES ('followed', ?, 'u101', 'Followed', 'k', 60), ('stranger', ?, ?, 'Own', 'k', 60)`,
+      FILM,
+      FILM,
+      demoId,
+    );
+    const feed = await api.json<{ followingCount: number; recent: { id: string }[] }>(
+      'GET',
+      '/feed',
+    );
+    expect(feed.followingCount).toBe(101);
+    expect(feed.recent.map((t) => t.id)).toEqual(['followed']);
+  });
+
+  it('going live notifies every follower', async () => {
+    await run(
+      "INSERT INTO follows (follower_id, creator_id) SELECT id, ? FROM users WHERE handle LIKE 'fan%'",
+      demoId,
+    );
+    await run(
+      `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth)
+       SELECT 's' || id, id, 'https://push.example/' || id, 'k', 'a' FROM users
+       WHERE handle LIKE 'fan%' OR id = ?`,
+      demoId,
+    );
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const sent = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const message = { body: { type: 'notify_live', liveSessionId: await goLive() }, ack, retry };
+    await handleQueue({ messages: [message] } as never, { ...LOCAL_VARS, DB: api.env.DB } as never);
+    sent.mockRestore();
+    expect(retry).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalled();
   });
 });
 

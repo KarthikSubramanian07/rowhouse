@@ -1,5 +1,5 @@
 import { createDb, follows, liveSessions, pushSubscriptions, users } from '@rowhouse/db';
-import { eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { buildProviders } from './adapters/index.js';
 import type { Env, JobMessage } from './env.js';
 import { getFilmBySlug } from './services/films.js';
@@ -58,18 +58,15 @@ async function notifyLive(
   const film = await getFilmBySlug(db, session.filmSlug);
   if (!creator || !film) return;
 
-  const followerRows = await db
-    .select({ id: follows.followerId })
-    .from(follows)
-    .where(eq(follows.creatorId, creator.id))
-    .all();
-  const followerIds = followerRows.map((f) => f.id);
-  if (followerIds.length === 0) return;
-
   const subs = await db
-    .select()
+    .select({
+      endpoint: pushSubscriptions.endpoint,
+      p256dh: pushSubscriptions.p256dh,
+      auth: pushSubscriptions.auth,
+    })
     .from(pushSubscriptions)
-    .where(inArray(pushSubscriptions.userId, followerIds))
+    .innerJoin(follows, eq(follows.followerId, pushSubscriptions.userId))
+    .where(eq(follows.creatorId, creator.id))
     .all();
   const message = {
     title: `${creator.displayName} is live`,
