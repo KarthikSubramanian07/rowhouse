@@ -22,6 +22,21 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => api?.close());
 
+describe('Google sign-in with the site and the API on different hosts', () => {
+  it('returns to the site, where its cookies live', async () => {
+    const res = await api.request('GET', '/auth/google');
+    const target = new URL(res.headers.get('location')!);
+    expect(target.host).toBe('accounts.google.com');
+    expect(target.searchParams.get('redirect_uri')).toBe(`${SITE}/api/auth/google/callback`);
+    expect(res.headers.get('set-cookie')).toContain('Secure');
+  });
+
+  it('sends a failed sign-in to a page that exists', async () => {
+    const res = await api.request('GET', '/auth/google/callback?code=c&state=s');
+    expect(res.headers.get('location')).toBe(`${SITE}/?signin_error=oauth_state`);
+  });
+});
+
 describe('without SESSION_PEPPER', () => {
   it('a token signed with the public fallback key cannot speak as someone else', async () => {
     const watcher = await api.openSocket('lvs_1');

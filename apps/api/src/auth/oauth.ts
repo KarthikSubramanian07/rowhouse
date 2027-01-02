@@ -23,7 +23,9 @@ export function googleClient(env: Env): Google {
   return new Google(
     env.GOOGLE_CLIENT_ID as string,
     env.GOOGLE_CLIENT_SECRET as string,
-    `${env.PUBLIC_API_ORIGIN}/auth/google/callback`,
+    // Through the site's /api proxy: sign-in starts there, so the state cookies
+    // and the session cookie belong to the site, not to this Worker's host.
+    `${env.APP_ORIGIN}/api/auth/google/callback`,
   );
 }
 

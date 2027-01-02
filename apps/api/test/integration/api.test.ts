@@ -300,6 +300,15 @@ describe('push subscriptions', () => {
   });
 });
 
+describe('GET /auth/me', () => {
+  it('renews the session cookie so active visitors stay signed in', async () => {
+    const res = await api.request('GET', '/auth/me');
+    expect(res.headers.get('set-cookie')).toMatch(/^rh_session=ses_.*Max-Age=2592000/);
+    const anonymous = await api.request('GET', '/auth/me', undefined, { cookie: '' });
+    expect(anonymous.headers.get('set-cookie')).toBeNull();
+  });
+});
+
 describe('POST /films/link', () => {
   const link = (tmdbId: number) =>
     api.request('POST', '/films/link', { tmdbId, mediaType: 'movie' });
