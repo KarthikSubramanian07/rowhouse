@@ -79,9 +79,17 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # CI runs separately and may still be going, or red, so check here too.
+      - name: Lint, typecheck, test
+        run: pnpm lint && pnpm typecheck && pnpm test
+
+      # Order matters: new code must not meet an old database, and new pages must
+      # not call an old API. A failed step stops the run and leaves the rest as is.
       - name: Apply D1 migrations
         run: pnpm --filter @rowhouse/api db:migrate:remote
-        continue-on-error: true
+
+      - name: Deploy API (Worker)
+        run: pnpm run deploy:api
 
       - name: Deploy web (Pages)
         run: pnpm run deploy:web
@@ -90,10 +98,3 @@ jobs:
       # JSON-LD, and the trust pages agents rely on.
       - name: Verify agent readiness
         run: pnpm --filter @rowhouse/web run agent:check https://rowhouse-gg.pages.dev
-
-      # Best-effort: the API Worker deploy needs R2/D1/KV provisioned in the
-      # account. Don't fail the pipeline (and block the public site) if the
-      # backend infra isn't ready yet; the step's log surfaces any error.
-      - name: Deploy API (Worker)
-        run: pnpm run deploy:api
-        continue-on-error: true

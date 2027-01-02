@@ -52,7 +52,7 @@ it is for `pnpm db:seed` in development and never for the remote database.
 ## 2. Deploy
 
 ```bash
-pnpm run deploy         # deploys the Pages site, then the API Worker
+pnpm run deploy         # deploys the API Worker, then the Pages site
 ```
 
 - Backend Worker: `rowhouse-api.<your-subdomain>.workers.dev`, called through the proxy.
@@ -67,7 +67,8 @@ pnpm run deploy         # deploys the Pages site, then the API Worker
 ### CI auto-deploy (GitHub Actions)
 
 The `Deploy` workflow runs on every push to `main`, but only if a valid Cloudflare
-token is present. If the token is missing or cannot authenticate, the
+token is present. It runs the checks, applies D1 migrations, then deploys the API
+and the site, and stops at the first failure. If the token is missing or cannot authenticate, the
 `Check Cloudflare credentials` job passes, the `Build and deploy` job shows as
 skipped, and the run summary says why, so the run stays green. To enable
 auto-deploy, add two repo secrets (Settings, Secrets and variables, Actions):
