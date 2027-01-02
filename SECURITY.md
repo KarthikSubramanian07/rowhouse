@@ -34,7 +34,8 @@ address in the repo profile. Please do not file public issues for exploitable bu
   audio is served with an allowlisted content type plus `X-Content-Type-Options:
   nosniff`, so it can never render as HTML on the cookie-bearing API origin.
 - **Live chat:** posting requires an authenticated session; the display name is
-  server-derived (no spoofing); per-connection rate limiting, a connection cap, and
+  server-derived and signed with `SESSION_PEPPER` (no spoofing; without that secret
+  a deployed Worker treats everyone as a guest who cannot post); per-connection rate limiting, a connection cap, and
   bounded stored rows prevent flooding and storage amplification.
 - **SSRF:** push endpoints are restricted to the real browser push services over
   HTTPS. TMDB and OG-card fetches target fixed hosts only.

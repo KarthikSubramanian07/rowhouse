@@ -2,7 +2,7 @@ import { liveSessions, users } from '@rowhouse/db';
 import { scheduleSessionSchema } from '@rowhouse/types';
 import { and, asc, eq, gte, or } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { mintChatToken, verifyChatToken } from '../auth/chatToken.js';
+import { canProveIdentity, guestName, mintChatToken, verifyChatToken } from '../auth/chatToken.js';
 import { requireAuth, requireCreator } from '../auth/middleware.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http.js';
 import { newId } from '../lib/ids.js';
@@ -147,14 +147,15 @@ liveRoutes.post('/:id/ws-token', async (c) => {
   const row = await c.get('db').select().from(liveSessions).where(eq(liveSessions.id, id)).get();
   if (!row) throw notFound('session_not_found');
   const user = c.get('user');
+  const chat = Boolean(user) && canProveIdentity(c.env);
   const token = await mintChatToken(c.env, {
     sid: id,
     uid: user?.id ?? null,
-    name: user?.displayName?.trim() || `guest-${crypto.randomUUID().slice(0, 8)}`,
+    name: user?.displayName?.trim() || guestName(),
     // Guests may react/watch; only signed-in users may send chat text.
-    chat: Boolean(user),
+    chat,
   });
-  return c.json({ token, chat: Boolean(user) });
+  return c.json({ token, chat, signedIn: Boolean(user) });
 });
 
 async function ownSession(c: import('hono').Context<AppEnv>, id: string) {

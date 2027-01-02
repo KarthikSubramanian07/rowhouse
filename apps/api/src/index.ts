@@ -7,6 +7,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
+import { canProveIdentity } from './auth/chatToken.js';
 import { withContext } from './auth/middleware.js';
 import { handleScheduled } from './cron.js';
 import { describeProviders, type Env, type JobMessage } from './env.js';
@@ -42,7 +43,13 @@ app.use('*', (c, next) =>
 );
 app.use('*', withContext);
 
-app.get('/health', (c) => c.json({ ok: true, providers: describeProviders(c.env) }));
+app.get('/health', (c) =>
+  c.json({
+    ok: true,
+    providers: describeProviders(c.env),
+    chat: canProveIdentity(c.env) ? 'signed-in' : 'guests-only',
+  }),
+);
 
 app.route('/auth', authRoutes);
 app.route('/films', filmRoutes);
