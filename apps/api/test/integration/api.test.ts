@@ -185,6 +185,16 @@ async function createTrack() {
   return (await api.json<{ trackId: string }>('POST', '/tracks', body)).trackId;
 }
 
+describe('listen counts', () => {
+  it('counts one full listen once', async () => {
+    const id = await createTrack();
+    await api.json('POST', `/tracks/${id}/listen`, { completed: false });
+    await api.json('POST', `/tracks/${id}/listen`, { completed: true });
+    const { track } = await api.json<{ track: object }>('GET', `/tracks/${id}`);
+    expect(track).toMatchObject({ listenCount: 1, completionRate: 1 });
+  });
+});
+
 describe('audio ranges', () => {
   const audio = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
   let path: string;

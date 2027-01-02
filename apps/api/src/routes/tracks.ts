@@ -230,7 +230,10 @@ trackRoutes.get('/:id/fingerprint', async (c) => {
   });
 });
 
-/** Record a listen; `completed` feeds the completion rate. */
+/**
+ * Record a listen. The player reports the start and the end of the same listen,
+ * so `completed` adds to the completions only.
+ */
 trackRoutes.post(
   '/:id/listen',
   rateLimit({ bucket: 'listen', limit: 30, windowSec: 60 }),
@@ -238,14 +241,14 @@ trackRoutes.post(
     const id = c.req.param('id');
     const parsed = listenSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) throw badRequest('invalid_listen');
-    const inc = parsed.data.completed ? 1 : 0;
     const res = await c
       .get('db')
       .update(tracks)
-      .set({
-        listenCount: sql`${tracks.listenCount} + 1`,
-        completionCount: sql`${tracks.completionCount} + ${inc}`,
-      })
+      .set(
+        parsed.data.completed
+          ? { completionCount: sql`min(${tracks.listenCount}, ${tracks.completionCount} + 1)` }
+          : { listenCount: sql`${tracks.listenCount} + 1` },
+      )
       .where(eq(tracks.id, id));
     if (res.meta.changes === 0) throw notFound('track_not_found');
     return c.json({ ok: true });
