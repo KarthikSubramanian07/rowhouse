@@ -246,3 +246,16 @@ describe('POST /films/link', () => {
     expect(await res.json()).toMatchObject({ error: 'film_title_taken' });
   });
 });
+
+describe('viewer count', () => {
+  it('drops when someone leaves', async () => {
+    const id = await goLive();
+    const a = await api.openSocket(id);
+    const b = await api.openSocket(id);
+    const latest = () => a.received.filter((m) => m.kind === 'presence').at(-1)?.viewers;
+    await vi.waitFor(() => expect(latest()).toBe(2));
+    b.close();
+    await vi.waitFor(() => expect(latest()).toBe(1));
+    a.close();
+  });
+});

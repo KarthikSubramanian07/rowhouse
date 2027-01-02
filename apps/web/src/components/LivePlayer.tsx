@@ -1,4 +1,4 @@
-import type { ReactionType } from '@rowhouse/types';
+import type { Film, ReactionType } from '@rowhouse/types';
 import type { SyncStatus } from '@rowhouse/ui';
 import {
   Avatar,
@@ -11,8 +11,10 @@ import {
   Waveform,
 } from '@rowhouse/ui';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../lib/client';
-import { startMicCapture } from '../lib/sync-capture';
+import { ApiError, api } from '../lib/client';
+import { filmSeconds, parseTimecode } from '../lib/film-time';
+import { addChatLine, type ChatLine, reconnectDelayMs } from '../lib/live-room';
+import { createMicListener } from '../lib/mic-listener';
 
 // Props (mirrors GET /live/:id).
 export interface LiveSessionInfo {
@@ -33,11 +35,7 @@ export interface LiveCreatorInfo {
   name: string;
   avatarUrl: string | null;
 }
-export interface LiveFilmInfo {
-  title: string;
-  slug: string;
-  durationSeconds?: number;
-}
+export type LiveFilmInfo = Pick<Film, 'title' | 'slug' | 'runtimeMinutes'>;
 export interface LiveDetail {
   session: LiveSessionInfo;
   creator: LiveCreatorInfo;
@@ -54,12 +52,6 @@ type WsIn =
 
 type ConnState = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
 
-interface ChatLine {
-  id: number;
-  name: string;
-  body: string;
-  at: number;
-}
 interface Float {
   id: number;
   type: ReactionType;
@@ -93,16 +85,16 @@ const CONN_LABEL: Record<ConnState, string> = {
 
 export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail) {
   const isLive = session.status === 'live';
-  const duration = film?.durationSeconds ?? 5400;
+  const duration = filmSeconds(film);
 
   const wsRef = useRef<WebSocket | null>(null);
   const anchorRef = useRef<{ pos: number; wall: number } | null>(null);
-  const stopMicRef = useRef<(() => void) | null>(null);
-  const listenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [mic] = useState(() => createMicListener());
   const floatIdRef = useRef(0);
 
   const [conn, setConn] = useState<ConnState>('idle');
   const [canChat, setCanChat] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
   const [messages, setMessages] = useState<ChatLine[]>([]);
   const [viewers, setViewers] = useState(session.peakViewers || 0);
   const [floats, setFloats] = useState<Float[]>([]);
@@ -134,7 +126,8 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
     if (!isLive) return;
     let cancelled = false;
     let ws: WebSocket | null = null;
-    let ping: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
+    let retry: ReturnType<typeof setTimeout> | undefined;
 
     function spawnFloat(type: ReactionType) {
       const id = floatIdRef.current++;
@@ -153,10 +146,9 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
       }
       switch (msg.kind) {
         case 'chat':
-          setMessages((prev) => [
-            ...prev.slice(-99),
-            { id: msg.id, name: msg.name, body: msg.body, at: msg.at },
-          ]);
+          setMessages((prev) =>
+            addChatLine(prev, { id: msg.id, name: msg.name, body: msg.body, at: msg.at }),
+          );
           break;
         case 'reaction':
           spawnFloat(msg.type);
@@ -170,32 +162,48 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
       }
     }
 
-    (async () => {
-      if (cancelled) return;
+    async function connect() {
       setConn('connecting');
       try {
-        const minted = await api<{ token: string; chat: boolean }>(`/live/${session.id}/ws-token`, {
-          method: 'POST',
-        });
+        // Tokens are short-lived, so every connection gets a fresh one.
+        const minted = await api<{ token: string; chat: boolean; signedIn: boolean }>(
+          `/live/${session.id}/ws-token`,
+          { method: 'POST' },
+        );
         if (cancelled) return;
         setCanChat(minted.chat);
+        setSignedIn(minted.signedIn);
         ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(minted.token)}`);
         wsRef.current = ws;
-        ws.onopen = () => setConn('open');
+        ws.onopen = () => {
+          attempt = 0;
+          setConn('open');
+        };
         ws.onmessage = (ev) => handleMessage(ev.data);
-        ws.onclose = () => setConn('closed');
-        ws.onerror = () => setConn('error');
-        ping = setInterval(() => {
-          if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'ping' }));
-        }, 25000);
-      } catch {
-        if (!cancelled) setConn('error');
+        // A failed connection fires error and then close, so close covers both.
+        ws.onclose = reconnect;
+      } catch (err) {
+        if (cancelled) return;
+        // The server refused (the session is gone): asking again will not help.
+        if (err instanceof ApiError && err.status < 500) setConn('error');
+        else reconnect();
       }
-    })();
+    }
+
+    function reconnect() {
+      setConn('closed');
+      retry = setTimeout(connect, reconnectDelayMs(attempt++));
+    }
+
+    void connect();
+    const ping = setInterval(() => {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'ping' }));
+    }, 25000);
 
     return () => {
       cancelled = true;
-      if (ping) clearInterval(ping);
+      clearInterval(ping);
+      clearTimeout(retry);
       if (ws) {
         ws.onclose = null;
         ws.close();
@@ -205,13 +213,7 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
   }, [isLive, wsUrl, session.id]);
 
   // Release the mic if we unmount mid-listen.
-  useEffect(
-    () => () => {
-      stopMicRef.current?.();
-      if (listenTimerRef.current) clearTimeout(listenTimerRef.current);
-    },
-    [],
-  );
+  useEffect(() => mic.stop, [mic]);
 
   function sendChat(e: React.FormEvent) {
     e.preventDefault();
@@ -237,16 +239,16 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
     setNote(null);
     setSyncStatus('listening');
     try {
-      const cap = await startMicCapture(() => {
-        /* no fingerprint map for live, so the capture is discarded */
+      await mic.start({
+        onChunk: () => {
+          /* no fingerprint map for live, so the capture is discarded */
+        },
+        timeoutMs: 2600,
+        onTimeout: () => {
+          setSyncStatus('idle');
+          setNote('No fingerprint map for this live session. Set your position manually below.');
+        },
       });
-      stopMicRef.current = cap.stop;
-      listenTimerRef.current = setTimeout(() => {
-        stopMicRef.current?.();
-        stopMicRef.current = null;
-        setSyncStatus((s) => (s === 'listening' ? 'idle' : s));
-        setNote('No fingerprint map for this live session. Set your position manually below.');
-      }, 2600);
     } catch {
       setSyncStatus('idle');
       setNote('Could not access the microphone. Set your position manually below.');
@@ -254,14 +256,10 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
   }
 
   function applyManual() {
-    const parts = manual.split(':').map((n) => Number.parseInt(n, 10));
-    let seconds = 0;
-    if (parts.length === 2 && parts.every((n) => Number.isFinite(n)))
-      seconds = parts[0]! * 60 + parts[1]!;
-    else if (parts.length === 3 && parts.every((n) => Number.isFinite(n)))
-      seconds = parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
-    else return;
-    seconds = Math.min(duration, Math.max(0, seconds));
+    const entered = parseTimecode(manual);
+    if (entered === null) return;
+    mic.stop();
+    const seconds = Math.min(duration, entered);
     anchorRef.current = { pos: seconds, wall: Date.now() };
     setDisplayPos(seconds);
     setSyncStatus('locked');
@@ -429,7 +427,13 @@ export default function LivePlayer({ session, creator, film, wsUrl }: LiveDetail
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={
-                !isLive ? 'Chat is closed' : canChat ? 'Say something...' : 'Sign in to chat'
+                !isLive
+                  ? 'Chat is closed'
+                  : canChat
+                    ? 'Say something...'
+                    : signedIn
+                      ? 'Chat is unavailable'
+                      : 'Sign in to chat'
               }
               disabled={!isLive || conn !== 'open' || !canChat}
               className="h-9 min-w-0 flex-1 rounded-md border border-border bg-bg px-3 text-sm text-text-hi outline-none placeholder:text-text-dim focus:border-accent disabled:opacity-50"

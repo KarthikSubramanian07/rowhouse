@@ -170,11 +170,11 @@ export class ChatRoom extends DurableObject<Env> {
     } catch {
       /* already closed */
     }
-    this.broadcastPresence();
+    this.broadcastPresence(ws);
   }
 
-  override async webSocketError(): Promise<void> {
-    this.broadcastPresence();
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    this.broadcastPresence(ws);
   }
 
   private backfill(ws: WebSocket): void {
@@ -206,8 +206,9 @@ export class ChatRoom extends DurableObject<Env> {
     }
   }
 
-  private broadcastPresence(): void {
-    const viewers = this.ctx.getWebSockets().length;
+  /** `leaving` is still listed by the runtime while its close handler runs. */
+  private broadcastPresence(leaving?: WebSocket): void {
+    const viewers = this.ctx.getWebSockets().filter((ws) => ws !== leaving).length;
     const prevPeak = Number(
       this.sql().exec("SELECT v FROM meta WHERE k='peak'").toArray()[0]?.v ?? 0,
     );
