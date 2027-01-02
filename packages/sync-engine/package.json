@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Audio-to-position synchronization: constellation-hash landmark matching against a known film reference timeline. The moat.",
+  "sideEffects": false,
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
