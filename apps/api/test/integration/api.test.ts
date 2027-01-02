@@ -280,6 +280,26 @@ describe('with more than 100 follows', () => {
   });
 });
 
+describe('push subscriptions', () => {
+  it('moves to whoever subscribed last on that browser, with the new keys', async () => {
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/shared-browser';
+    await run(
+      "INSERT INTO users (id, email, display_name, handle) VALUES ('prev', 'p@x', 'Prev', 'prev')",
+    );
+    await run(
+      "INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth) VALUES ('sub_prev', 'prev', ?, 'old', 'old')",
+      endpoint,
+    );
+    await api.json('POST', '/push/subscribe', { endpoint, keys: { p256dh: 'new', auth: 'new' } });
+    expect(
+      await first(
+        'SELECT user_id, p256dh, auth FROM push_subscriptions WHERE endpoint = ?',
+        endpoint,
+      ),
+    ).toEqual({ user_id: demoId, p256dh: 'new', auth: 'new' });
+  });
+});
+
 describe('POST /films/link', () => {
   const link = (tmdbId: number) =>
     api.request('POST', '/films/link', { tmdbId, mediaType: 'movie' });
