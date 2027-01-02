@@ -1,6 +1,6 @@
 import { liveSessions, users } from '@rowhouse/db';
 import { scheduleSessionSchema } from '@rowhouse/types';
-import { asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, gte, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { mintChatToken, verifyChatToken } from '../auth/chatToken.js';
 import { requireCreator } from '../auth/middleware.js';
@@ -47,8 +47,13 @@ liveRoutes.get('/now', async (c) => {
     })
     .from(liveSessions)
     .innerJoin(users, eq(users.id, liveSessions.creatorId))
-    .where(inArray(liveSessions.status, ['live', 'scheduled']))
-    .orderBy(desc(liveSessions.status), asc(liveSessions.scheduledFor))
+    .where(
+      or(
+        eq(liveSessions.status, 'live'),
+        and(eq(liveSessions.status, 'scheduled'), gte(liveSessions.scheduledFor, now - 3600)),
+      ),
+    )
+    .orderBy(asc(liveSessions.status), asc(liveSessions.scheduledFor))
     .limit(40)
     .all();
   const live = [];
@@ -66,7 +71,7 @@ liveRoutes.get('/now', async (c) => {
       startedAt: r.session.startedAt,
     };
     if (r.session.status === 'live') live.push(item);
-    else if ((r.session.scheduledFor ?? 0) >= now - 3600) upcoming.push(item);
+    else upcoming.push(item);
   }
   return c.json({ live, upcoming });
 });

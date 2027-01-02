@@ -10,10 +10,12 @@ const HOUR = 3600;
 const now = () => Math.floor(Date.now() / 1000);
 
 let api: Api;
+let demoId: string;
 
 beforeAll(async () => {
   api = await startApi(LOCAL_VARS);
   await api.signIn();
+  demoId = (await api.json<{ user: { id: string } }>('GET', '/auth/me')).user.id;
 }, 60_000);
 afterAll(() => api?.close());
 
@@ -100,5 +102,26 @@ describe('ending a live session', () => {
     expect(
       await first('SELECT status, ended_at, track_id FROM live_sessions WHERE id = ?', id),
     ).toEqual({ status: 'ended', ended_at: endedAt, track_id: trackId });
+  });
+});
+
+describe('GET /live/now', () => {
+  it('keeps live rooms and upcoming sessions when old scheduled ones pile up', async () => {
+    const live = await goLive();
+    const upcoming = await schedule();
+    await run(
+      `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 40)
+       INSERT INTO live_sessions (id, creator_id, film_slug, title, status, scheduled_for)
+       SELECT 'stale' || i, ?, ?, 'never started', 'scheduled', 1000 + i FROM c`,
+      demoId,
+      FILM,
+    );
+    const res = await api.json<{ live: { id: string }[]; upcoming: { id: string }[] }>(
+      'GET',
+      '/live/now',
+    );
+    expect(res.live.map((s) => s.id)).toContain(live);
+    expect(res.upcoming.map((s) => s.id)).toContain(upcoming);
+    expect(res.upcoming.some((s) => s.id.startsWith('stale'))).toBe(false);
   });
 });
