@@ -159,13 +159,7 @@ liveRoutes.post('/:id/end', requireCreator, async (c) => {
   }
   if (s.status !== 'live')
     throw conflict('invalid_transition', `Cannot end a session in status "${s.status}".`);
-  await c
-    .get('db')
-    .update(liveSessions)
-    .set({ endedAt: Math.floor(Date.now() / 1000) })
-    .where(eq(liveSessions.id, s.id));
   const result = await assembleLiveSession(c.get('db'), c.get('providers'), c.env, s.id);
-  await c.env.JOBS.send({ type: 'detect_clips', trackId: result.trackId });
   return c.json(result);
 });
 
