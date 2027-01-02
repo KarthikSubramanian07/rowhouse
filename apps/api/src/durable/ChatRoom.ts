@@ -140,7 +140,9 @@ export class ChatRoom extends DurableObject<Env> {
       return;
     }
     if (msg.kind === 'reaction') {
-      const count = Number(this.sql().exec('SELECT COUNT(*) AS c FROM reactions').one().c ?? 0);
+      // Reactions are never deleted, so the last rowid is the count. COUNT(*)
+      // would read (and bill) every row on every reaction.
+      const count = Number(this.sql().exec('SELECT MAX(rowid) AS c FROM reactions').one().c ?? 0);
       if (count >= MAX_REACTIONS) return;
       this.sql().exec(
         'INSERT INTO reactions (t, type, at) VALUES (?, ?, ?)',
