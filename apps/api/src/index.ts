@@ -10,7 +10,7 @@ import { HTTPException } from 'hono/http-exception';
 import { canProveIdentity } from './auth/chatToken.js';
 import { withContext } from './auth/middleware.js';
 import { handleScheduled } from './cron.js';
-import { describeProviders, type Env, type JobMessage } from './env.js';
+import { describeProviders, type Env, isDevEnvironment, type JobMessage } from './env.js';
 import { AppError } from './lib/http.js';
 import { handleQueue } from './queue.js';
 import { authRoutes } from './routes/auth.js';
@@ -37,7 +37,9 @@ app.use('*', async (c, next) => {
 
 app.use('*', (c, next) =>
   cors({
-    origin: [c.env.APP_ORIGIN, 'http://localhost:4321', 'http://localhost:8788'],
+    origin: isDevEnvironment(c.env)
+      ? [c.env.APP_ORIGIN, 'http://localhost:4321', 'http://localhost:8788']
+      : c.env.APP_ORIGIN,
     credentials: true,
   })(c, next),
 );

@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Rowhouse backend: Hono API, ChatRoom Durable Object, queues/cron, Satori OG cards.",
   "scripts": {
-    "dev": "wrangler dev --var ENVIRONMENT:development",
+    "dev": "wrangler dev --var ENVIRONMENT:development --var PUBLIC_API_ORIGIN:http://localhost:8787 --var APP_ORIGIN:http://localhost:4321",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

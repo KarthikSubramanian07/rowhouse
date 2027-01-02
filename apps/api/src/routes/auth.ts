@@ -9,7 +9,7 @@ import {
   SESSION_COOKIE,
   sessionCookieOptions,
 } from '../auth/session.js';
-import type { Env } from '../env.js';
+import { type Env, isDevEnvironment } from '../env.js';
 import { badRequest } from '../lib/http.js';
 import { getOrCreateDevUser, upsertOAuthUser } from '../services/users.js';
 import type { AppEnv } from '../types.js';
@@ -19,9 +19,7 @@ export const authRoutes = new Hono<AppEnv>();
 const isSecure = (origin: string) => origin.startsWith('https://');
 
 function allowDevLogin(env: Env): boolean {
-  const origin = env.PUBLIC_API_ORIGIN;
-  if (origin.includes('localhost') || origin.includes('127.0.0.1')) return true;
-  return env.ALLOW_DEV_LOGIN === '1';
+  return isDevEnvironment(env) || env.ALLOW_DEV_LOGIN === '1';
 }
 
 authRoutes.get('/me', (c) => {
@@ -75,8 +73,8 @@ authRoutes.get('/google/callback', async (c) => {
 
 /**
  * Zero-secret local login. Enabled only when Google OAuth is not configured AND
- * either the API origin is localhost or ALLOW_DEV_LOGIN=1 is set. This prevents
- * accidental creator/pro demo accounts on a public workers.dev deploy.
+ * either ENVIRONMENT=development (set by `pnpm dev`) or ALLOW_DEV_LOGIN=1. This
+ * prevents accidental creator/pro demo accounts on a public workers.dev deploy.
  */
 authRoutes.post('/dev', async (c) => {
   if (googleConfigured(c.env))

@@ -24,8 +24,9 @@ address in the repo profile. Please do not file public issues for exploitable bu
   Cookies are `HttpOnly`, `Secure` (on HTTPS), `SameSite=Lax`. Google OAuth uses
   state + PKCE and a fixed redirect target (no open redirect).
 - **Dev login fails closed.** The keyless `/auth/dev` endpoint is available only
-  when `ENVIRONMENT=development` (injected locally by `pnpm dev`), never on the
-  deployed Worker.
+  when `ENVIRONMENT=development` (injected locally by `pnpm dev`) or when the owner
+  opts in with `ALLOW_DEV_LOGIN=1`, and never once Google OAuth is configured.
+  Localhost CORS origins are allowed in development only.
 - **Authorization:** every owner-scoped route derives the actor from the session
   and checks resource ownership. No route trusts a client-supplied user id.
 - **Injection:** all queries go through Drizzle (parameterized). R2/KV keys are

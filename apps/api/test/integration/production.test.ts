@@ -58,3 +58,15 @@ describe('without SESSION_PEPPER', () => {
     expect(await api.json('GET', '/health')).toMatchObject({ ok: true, chat: 'guests-only' });
   });
 });
+
+describe('development conveniences stay off', () => {
+  it('has no keyless login and trusts no localhost origin', async () => {
+    expect((await api.request('POST', '/auth/dev')).status).toBe(400);
+    const cors = async (origin: string) =>
+      (await api.request('GET', '/health', undefined, { origin })).headers.get(
+        'access-control-allow-origin',
+      );
+    expect(await cors('http://localhost:4321')).toBeNull();
+    expect(await cors(SITE)).toBe(SITE);
+  });
+});
