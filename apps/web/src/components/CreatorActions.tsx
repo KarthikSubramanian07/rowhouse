@@ -1,6 +1,6 @@
 import { Button } from '@rowhouse/ui';
 import { useState } from 'react';
-import { api } from '../lib/client';
+import { ApiError, api } from '../lib/client';
 
 type FollowProps = {
   mode?: 'follow';
@@ -29,7 +29,7 @@ export default function CreatorActions(props: Props) {
 }
 
 function isAuthError(err: unknown): boolean {
-  return err instanceof Error && err.message.includes('401');
+  return err instanceof ApiError && err.status === 401;
 }
 
 function FollowButton({ handle, initialFollowing }: FollowProps) {
